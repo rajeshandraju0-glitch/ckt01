@@ -1,0 +1,413 @@
+// Prisma schema file
+// Database models and relationships for Cricket Score SaaS Application
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ============================================
+// ENUMS
+// ============================================
+
+/// User role types in the system
+enum Role {
+  SUPER_ADMIN  // Platform administrators with full system access
+  ADMIN        // Organization administrators
+  USER         // Standard users
+}
+
+/// Subscription plan tiers
+enum SubscriptionPlan {
+  FREE       // Free tier with limited features
+  BASIC      // Basic tier with standard features
+  PRO        // Professional tier with advanced features
+  ENTERPRISE // Enterprise tier with all features
+}
+
+/// Subscription status
+enum SubscriptionStatus {
+  ACTIVE      // Active subscription
+  INACTIVE    // No active subscription
+  CANCELLED   // Subscription cancelled
+  PAST_DUE    // Payment failed, subscription past due
+  TRIAL       // Trial period
+}
+
+/// Payment status
+enum PaymentStatus {
+  PENDING     // Payment pending
+  COMPLETED   // Payment completed successfully
+  FAILED      // Payment failed
+  REFUNDED    // Payment refunded
+  CANCELLED   // Payment cancelled
+}
+
+/// Match status
+enum MatchStatus {
+  SCHEDULED   // Match scheduled but not started
+  LIVE        // Match currently in progress
+  COMPLETED   // Match completed
+  CANCELLED   // Match cancelled
+  ABANDONED   // Match abandoned
+}
+
+/// Tournament status
+enum TournamentStatus {
+  DRAFT       // Tournament in draft stage
+  UPCOMING    // Tournament scheduled
+  ONGOING     // Tournament currently in progress
+  COMPLETED   // Tournament completed
+  CANCELLED   // Tournament cancelled
+}
+
+// ============================================
+// MODELS
+// ============================================
+
+/// User model - Represents all users in the system
+/// Supports multiple roles: Super Admin, Admin, and regular Users
+model User {
+  id            String    @id @default(uuid())
+  email         String    @unique
+  password      String    // Hashed password
+  name          String
+  role          Role      @default(USER)
+  avatar        String?   // URL to avatar image
+  
+  // Organization relationship (for Admin/User roles)
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  
+  // Subscription relationship
+  subscription   Subscription?
+  
+  // Tournament relationships
+  createdTournaments Tournament[] @relation("TournamentCreator")
+  
+  // Timestamps
+  emailVerified  DateTime?
+  createdAt      DateTime  @default(now())
+  updatedAt      DateTime  @updatedAt
+  lastLoginAt    DateTime?
+  
+  // Indexes
+  @@index([email])
+  @@index([role])
+  @@index([organizationId])
+  @@map("users")
+}
+
+/// Organization model - Represents cricket organizations/clubs
+/// Admins and Users belong to organizations
+model Organization {
+  id            String    @id @default(uuid())
+  name          String
+  slug          String    @unique // URL-friendly identifier
+  description   String?
+  logo          String?   // URL to organization logo
+  
+  // User relationships
+  users         User[]
+  
+  // Tournament relationships
+  tournaments   Tournament[]
+  
+  // Team relationships
+  teams         Team[]
+  
+  // Subscription relationship (organization-level subscription)
+  subscription  Subscription?
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  // Indexes
+  @@index([slug])
+  @@map("organizations")
+}
+
+/// Subscription model - Manages user/organization subscriptions
+/// Tracks subscription plans, status, and billing information
+model Subscription {
+  id              String              @id @default(uuid())
+  
+  // User or Organization subscription
+  userId          String?             @unique
+  user            User?               @relation(fields: [userId], references: [id], onDelete: Cascade)
+  
+  organizationId  String?             @unique
+  organization    Organization?       @relation(fields: [organizationId], references: [id], onDelete: Cascade)
+  
+  // Subscription details
+  plan            SubscriptionPlan   @default(FREE)
+  status          SubscriptionStatus @default(INACTIVE)
+  
+  // Stripe integration
+  stripeCustomerId    String?        @unique
+  stripeSubscriptionId String?        @unique
+  stripePriceId       String?
+  
+  // Billing period
+  currentPeriodStart  DateTime?
+  currentPeriodEnd    DateTime?
+  cancelAtPeriodEnd   Boolean        @default(false)
+  
+  // Payment relationships
+  payments        Payment[]
+  
+  // Timestamps
+  createdAt       DateTime            @default(now())
+  updatedAt       DateTime            @updatedAt
+  cancelledAt     DateTime?
+  
+  // Indexes
+  @@index([userId])
+  @@index([organizationId])
+  @@index([status])
+  @@index([stripeCustomerId])
+  @@map("subscriptions")
+}
+
+/// Payment model - Tracks payment transactions
+/// Integrates with Stripe for payment processing
+model Payment {
+  id                String          @id @default(uuid())
+  
+  // Subscription relationship
+  subscriptionId    String
+  subscription      Subscription    @relation(fields: [subscriptionId], references: [id], onDelete: Cascade)
+  
+  // Payment details
+  amount            Decimal         @db.Decimal(10, 2) // Amount in currency's smallest unit
+  currency          String          @default("usd")
+  status            PaymentStatus   @default(PENDING)
+  
+  // Stripe integration
+  stripePaymentIntentId String?     @unique
+  stripeInvoiceId       String?
+  
+  // Payment metadata
+  description       String?
+  metadata          Json?           // Additional payment metadata
+  
+  // Timestamps
+  paidAt            DateTime?
+  createdAt         DateTime        @default(now())
+  updatedAt         DateTime        @updatedAt
+  
+  // Indexes
+  @@index([subscriptionId])
+  @@index([status])
+  @@index([stripePaymentIntentId])
+  @@map("payments")
+}
+
+/// Tournament model - Represents cricket tournaments
+/// Created by Admins, contains multiple matches and teams
+model Tournament {
+  id            String            @id @default(uuid())
+  name          String
+  slug          String            @unique
+  description   String?
+  
+  // Creator relationship
+  createdById   String
+  createdBy     User              @relation("TournamentCreator", fields: [createdById], references: [id])
+  
+  // Organization relationship
+  organizationId String?
+  organization   Organization?    @relation(fields: [organizationId], references: [id])
+  
+  // Tournament details
+  status        TournamentStatus  @default(DRAFT)
+  startDate     DateTime?
+  endDate       DateTime?
+  location      String?
+  
+  // Tournament settings
+  maxTeams      Int?              // Maximum number of teams allowed
+  format        String?           // Tournament format (e.g., "T20", "ODI", "Test")
+  
+  // Relationships
+  teams         Team[]
+  matches       Match[]
+  
+  // Timestamps
+  createdAt     DateTime          @default(now())
+  updatedAt     DateTime          @updatedAt
+  
+  // Indexes
+  @@index([slug])
+  @@index([createdById])
+  @@index([organizationId])
+  @@index([status])
+  @@map("tournaments")
+}
+
+/// Team model - Represents cricket teams
+/// Can belong to tournaments and participate in matches
+model Team {
+  id            String    @id @default(uuid())
+  name          String
+  slug          String    @unique
+  shortName     String?   // Abbreviation (e.g., "MI", "CSK")
+  logo          String?   // URL to team logo
+  
+  // Organization relationship
+  organizationId String?
+  organization   Organization? @relation(fields: [organizationId], references: [id])
+  
+  // Tournament relationship (optional - teams can exist without tournaments)
+  tournamentId  String?
+  tournament   Tournament? @relation(fields: [tournamentId], references: [id])
+  
+  // Player relationships
+  players       Player[]
+  
+  // Match relationships (team can be team1 or team2)
+  matchesAsTeam1 Match[]  @relation("Team1Matches")
+  matchesAsTeam2 Match[]  @relation("Team2Matches")
+  wonMatches     Match[]  @relation("MatchWinner")
+  
+  // Score relationships
+  scores        Score[]   @relation("TeamScores")
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  // Indexes
+  @@index([slug])
+  @@index([organizationId])
+  @@index([tournamentId])
+  @@map("teams")
+}
+
+/// Player model - Represents cricket players
+/// Belongs to teams and participates in matches
+model Player {
+  id            String    @id @default(uuid())
+  name          String
+  slug          String    @unique
+  dateOfBirth   DateTime?
+  nationality   String?
+  role          String?   // Player role (e.g., "Batsman", "Bowler", "All-rounder")
+  jerseyNumber Int?
+  photo         String?   // URL to player photo
+  
+  // Team relationship
+  teamId        String
+  team          Team      @relation(fields: [teamId], references: [id], onDelete: Cascade)
+  
+  // Score relationships (player's performance in matches)
+  scores        Score[]
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  // Indexes
+  @@index([slug])
+  @@index([teamId])
+  @@map("players")
+}
+
+/// Match model - Represents cricket matches
+/// Links teams, tournaments, and contains scores
+model Match {
+  id            String      @id @default(uuid())
+  
+  // Tournament relationship (optional - matches can be standalone)
+  tournamentId  String?
+  tournament    Tournament? @relation(fields: [tournamentId], references: [id])
+  
+  // Team relationships
+  team1Id       String
+  team1         Team        @relation("Team1Matches", fields: [team1Id], references: [id])
+  team2Id       String
+  team2         Team        @relation("Team2Matches", fields: [team2Id], references: [id])
+  
+  // Match details
+  status        MatchStatus @default(SCHEDULED)
+  matchType     String?     // Match format (e.g., "T20", "ODI", "Test")
+  venue         String?
+  scheduledDate DateTime?
+  startDate     DateTime?
+  endDate       DateTime?
+  
+  // Match result
+  winnerId      String?     // Winning team ID
+  winner        Team?       @relation("MatchWinner", fields: [winnerId], references: [id])
+  result        String?     // Match result description (e.g., "Team1 won by 5 wickets")
+  
+  // Score relationships
+  scores        Score[]
+  
+  // Timestamps
+  createdAt     DateTime    @default(now())
+  updatedAt     DateTime    @updatedAt
+  
+  // Indexes
+  @@index([tournamentId])
+  @@index([team1Id])
+  @@index([team2Id])
+  @@index([status])
+  @@index([scheduledDate])
+  @@map("matches")
+}
+
+/// Score model - Tracks match scores and player performances
+/// Records runs, wickets, and other match statistics
+model Score {
+  id            String    @id @default(uuid())
+  
+  // Match relationship
+  matchId       String
+  match         Match     @relation(fields: [matchId], references: [id], onDelete: Cascade)
+  
+  // Team relationship (which team's score)
+  teamId        String
+  team          Team      @relation("TeamScores", fields: [teamId], references: [id])
+  
+  // Player relationship (optional - for individual player scores)
+  playerId      String?
+  player        Player?   @relation(fields: [playerId], references: [id])
+  
+  // Innings information
+  innings       Int       @default(1) // Innings number (1 or 2)
+  
+  // Score details
+  runs          Int       @default(0)
+  wickets       Int       @default(0)
+  overs         Decimal?  @db.Decimal(5, 2) // Overs bowled (e.g., 20.5)
+  extras        Int       @default(0) // Extras (wides, no-balls, etc.)
+  
+  // Player-specific statistics (if playerId is set)
+  ballsFaced    Int?      // Balls faced by batsman
+  fours         Int?      // Number of 4s
+  sixes         Int?      // Number of 6s
+  strikeRate    Decimal?  @db.Decimal(5, 2) // Strike rate
+  
+  // Bowling statistics (if player is bowler)
+  oversBowled   Decimal?  @db.Decimal(5, 2)
+  runsConceded  Int?
+  wicketsTaken  Int?
+  economyRate   Decimal?  @db.Decimal(5, 2)
+  
+  // Timestamps
+  createdAt     DateTime  @default(now())
+  updatedAt     DateTime  @updatedAt
+  
+  // Indexes
+  @@index([matchId])
+  @@index([teamId])
+  @@index([playerId])
+  @@index([innings])
+  @@map("scores")
+}
